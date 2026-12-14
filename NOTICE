@@ -1,0 +1,10 @@
+Gomoku Player
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+modules/effects.py and modules/frames.py are copied unchanged from Tell It (our own app, Apache-2.0; each file
+says so at its top).
+
+Move rule after the g1d-gomoku skill in Unitree RobotSkills (Apache-2.0), https://github.com/unitreerobotics/unitree_robotskills
+(skills/g1d-gomoku/src/gomoku_engine.py, commit 8385ad7). No code, text, models or data were copied.
+Not affiliated with or endorsed by Unitree.

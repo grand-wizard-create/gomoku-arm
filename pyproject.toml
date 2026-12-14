@@ -1,0 +1,39 @@
+[project]
+name = "gomoku-arm"
+version = "0.1.0"
+description = "For the SO-101: play five in a row against the arm on a printed 7x7 board. A front camera reads the board from the mat's corner markers and the colour at each point, our own small engine picks the arm's move, and the arm takes a piece from its rack, holds it over the point and lets go when you type ok. A model is asked only when the colours can't tell whether a point holds a piece. On the simulated arm you type your moves and it rehearses the motion only. Preview: tested with a stand-in model, a drawn board seen by a simulated camera, a stand-in arm and the simulated arm (motion only); not yet run on a real robot."
+requires-python = ">=3.12"
+dependencies = ["monorobot"]
+
+[tool.monorobot]
+author = "grand-wizard-create"
+description = "For the SO-101: play five in a row against the arm on a printed 7x7 board. A front camera reads the board from the mat's corner markers and the colour at each point, our own small engine picks the arm's move, and the arm takes a piece from its rack, holds it over the point and lets go when you type ok. A model is asked only when the colours can't tell whether a point holds a piece. On the simulated arm you type your moves and it rehearses the motion only. Preview: tested with a stand-in model, a drawn board seen by a simulated camera, a stand-in arm and the simulated arm (motion only); not yet run on a real robot."
+license = "Apache-2.0"
+network = true
+robots = ["hf_so101_follower"]
+inputs = ["text"]
+whats_new = "First version."
+
+[[tool.monorobot.api_keys]]
+name = "model"
+providers = ["openrouter"]
+required = false
+description = "Only for a tiebreak, when the colours can't tell whether a point holds a piece. Without a key the app asks you instead."
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["."]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: runs the app under the SDK's own run() on the simulated follower, checks every carry, or builds the package"]

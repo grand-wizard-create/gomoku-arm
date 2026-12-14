@@ -1,0 +1,11 @@
+rate_hz: 30
+robot:
+  type: hf_so101_follower
+  isolate: true
+  kwargs: {use_default_calibration: true}
+devices:
+  - name: front
+    type: camera
+    required: false
+    description: high on a stand across the board from the arm, looking down at the whole mat (needed to play, not to rehearse)
+    kwargs: {resolution: [1280, 720]}
