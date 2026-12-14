@@ -34,7 +34,10 @@ a printed mat or real pieces, and no game has been recorded. See "What was teste
    in the app's data folder under `games/<date-time>/`: `game.json` and the pictures it read.
 
 All motion is computed by the app and checked by the SDK's SO-101 planner before anything moves. At start,
-every motion the game can ask for on the mat (every slot, every point, the calibration) is checked.
+the pick from every slot, a carry, the lowering, release and put-back at every point, and the calibration
+corners are checked; every other motion is checked by the planner just before it runs. A new calibration is
+saved only once every motion on the mat passes (all 735 slot-to-point carries). The script
+`modules/mat.py --check` checks all 735 carries on the mat as printed.
 
 ## What it runs on
 
@@ -63,13 +66,17 @@ locked environment, which has no OpenCV:
 - Whole turns and games on a recording stand-in arm that moves pieces the way a gripper would, with the drawn
   board and the SDK's stand-in OpenRouter server: your move read from the picture, the arm placing its piece
   after `ok` and putting it back after `no`, a typed move, a game the arm wins, your win, the tiebreak, no key
-  (you are asked), the budget refusing a tiebreak before it is sent, the run budget, Stop during a tiebreak, a
+  (you are asked), the budget refusing a tiebreak before it is sent, the run budget (also when the game's
+  budget is bigger), Stop during a tiebreak, a
   typed `stop` during a tiebreak, while carrying a piece and while it waits over its point, two new pieces at
   once, a piece of the arm's that went missing, hidden markers, a camera that stops, a board not empty at the
   start, an empty grasp, an empty rack and a refused key.
 - The arm calibration by typed nudges, on a mat lying 4 mm off and turned 1 degree: the arm then placed its
-  piece on the right point; also cancel, a nudge too far, a turned mat and a saved calibration the planner
-  refuses.
+  piece on the right point; also cancel, a nudge too far, a turned mat, a saved calibration the planner
+  refuses, the limits (5 mm toward or away, 15 mm sideways, 4 degrees), a refusal anywhere in the every-carry
+  check after the nudges, a first start that waits for `calibrate` (and refuses `new game` until then), and
+  `calibrate` during a game with a piece on A1 (refused until you clear the board and type it again).
+- After a stop low over the rack, the jaws stay open on the way up and close only on the way to the park.
 - The engine: five in every direction, a full board, wins before blocks, blocks, forks, the same move for the
   same board, and 40 whole games against random moves.
 - Reading the messages, the nudges, the settings and the tiebreak's answer; the SVG, the PDF and the STL.
@@ -99,17 +106,22 @@ camera has been tried yet.
 
 1. Install Gomoku Player in Robot App Store (add your OpenRouter key in Settings, API keys, if you want
    tiebreaks).
-2. Start it once: it writes the mat and the piece into its data folder. Print the mat, tape it flat, and
-   stand the arm's base on its outline.
+2. Start it once with `rehearse` on (see Settings): it writes the mat and the piece into its data folder, and
+   the arm only goes up to its park pose. (Or write them from a terminal: `python modules/mat.py --out
+   <folder>`; it checks every motion on the mat first.) Without `rehearse` and with no calibration, the arm
+   also only parks: nothing goes down until you type `calibrate`. Print the mat, tape it flat, and stand the
+   arm's base on its outline.
 3. For a first run, turn on `rehearse` (see Settings), leave the rack empty, type `new game`, then a point
    such as `d4`: the arm shows its pick, carry and placing with nothing in its gripper. Watch that it clears
    everything on the table.
 4. Turn `rehearse` off. Put the camera across the board from the arm and pick it as the arm's front camera in
    My robots.
-5. On the first real start the arm calibrates: it points at A1 (your side, your left), then G7. Each time,
+5. With the mat in place and the board empty, type `calibrate` (a game can't start before that): the arm
+   points down at A1 (your side, your left), then G7, with the gripper's tip 20 mm above the mat. Each time,
    type nudges until the gripper's tip is right over the middle of the ring, then `ok`. Directions are as you
    see them sitting across the board from the arm: `left 2`, `right 1`, `closer 3` (toward you), `away 2`, in
-   mm, at most 10 per nudge. Type `calibrate` to do it again (after moving the mat).
+   mm, at most 10 per nudge. Then every motion on the mat is checked (a few seconds) before it is saved. Type
+   `calibrate` to do it again (after moving the mat).
 6. Put the arm's 15 pieces in the rack's slots, clear the board, and type `new game`.
 
 From a terminal:
@@ -138,7 +150,9 @@ Type in the box in Robot App Store's Run view and press Enter. From a terminal, 
 - `left 2`, `right 1`, `closer 3`, `away 2`, `ok`, `cancel`: during the calibration.
 - `refilled`: you put the arm's pieces back in its rack; it starts again from slot 1.
 - `board`: show the board as the app knows it.
-- `calibrate`: calibrate the arm again.
+- `calibrate`: calibrate the arm (again). With pieces on the board it first asks you to clear the board, and
+  goes ahead when you type `calibrate` again (that ends the game): the pointer goes lower than a piece is
+  tall.
 - `stop`, `wait` or `halt`: stop what it is doing now. A tiebreak in flight is dropped. A piece in the
   gripper is let go where the arm is (take it off the board and put it back in the slot the log names), the
   arm rises straight up if it is low, and parks. The game goes on: type `your turn` for the arm's move.
@@ -161,9 +175,9 @@ run log says so).
 
 Most turns cost nothing: the colours decide. A tiebreak is one call with one small picture. Our estimate
 from OpenRouter's list prices, not measured: under $0.001 with Claude Haiku, up to about $0.005 if it falls
-back to Claude Sonnet. A read asks about at most 3 points. Each game stops tiebreaks at $0.05 (a call that
-could pass it is not sent, and you are asked instead), each run at $0.50, and the key's own credit limit caps
-everything across runs. Without a key it costs nothing and never calls a model.
+back to Claude Sonnet. A read asks about at most 3 points. Each game stops tiebreaks at $0.05 and each run
+at $0.50: a call whose worst cost (the SDK's estimate before sending) could pass either is not sent, and you
+are asked instead. The key's own credit limit caps everything across runs. Without a key it costs nothing and never calls a model.
 
 ## Safety
 
@@ -171,12 +185,16 @@ everything across runs. Without a key it costs nothing and never calls a model.
   anything moves: four points of the arm (the elbow, the wrist, the base of the gripper and its tip) stay at
   least 15 mm above the table, every joint stays inside its limits, and the paths between poses are checked
   every degree. The app also checks that every carry keeps the gripper's tip at least 65 mm above the mat,
-  so a carried piece passes over standing ones. At start, every motion on the mat is checked.
+  so a carried piece passes over standing ones. At start, the pick from every slot and one carry, lowering,
+  release and put-back at every point are checked; a new calibration is saved only once all 735 carries pass.
 - These checks don't see the pieces, the camera stand, your hands or anything else on the table. Keep your
   hands off the board and the rack while the arm moves; put your piece down only when the arm is parked.
-- The gripper has no force control: it closes fully on each piece. Light, solid pieces only.
+- The gripper has no force control: it closes fully on each piece, and its servo keeps pushing on the piece
+  while it holds it. Light, solid pieces only.
 - The arm lets go of a piece only after you type `ok` (unless you turn `confirm_release` off), and holds it
-  over the point at most 5 minutes; with no answer it puts it back.
+  over the point at most 1 minute; with no answer it puts it back.
+- The calibration pointer goes down to 20 mm over A1 and G7, lower than a piece is tall: `calibrate` asks you
+  to clear the board first if the game has pieces on it, and a first start never calibrates by itself.
 - Moves run at the SDK's named speeds (45 degrees a second in the air at most, 30 carrying, 15 near the
   mat), one small step a tick.
 - Stop in Robot App Store holds the arm where it is at the next tick, even during a tiebreak (the call is
@@ -195,8 +213,9 @@ everything across runs. Without a key it costs nothing and never calls a model.
   close to white paper, glare, strong shadows and big changes in the light make points unsure.
 - A low camera lets a piece hide the point behind it, and the read then sees two new pieces. Put the camera
   high (see "What you need").
-- The calibration only corrects where the mat lies (by up to 15 mm and 8 degrees). It assumes the arm's own
-  joint calibration is right.
+- The calibration only corrects where the mat lies: by about 5 mm toward or away from the arm, 15 mm
+  sideways and 4 degrees, and some mixes inside that are still refused by the planner (then move the mat
+  closer to its outline). It assumes the arm's own joint calibration is right.
 - The rack holds 15 pieces; in a long game the app asks you to refill it.
 - 7x7 only. The board moved in from the 160 mm first planned: the planner refuses a straight-down reach that
   far out, so the board's nearest row is 115 mm from the arm's turning axis.
@@ -207,6 +226,8 @@ everything across runs. Without a key it costs nothing and never calls a model.
 - Whether the arm picks and places real pieces, and how often a piece lands upright on its point.
 - How often a real camera reads the board right, in real light.
 - The calibration's error on a real arm.
+- How warm the gripper servo gets holding a piece over its point for up to a minute, over a long game.
+- Whether the jaws opening to let go (pieces stand 13 mm apart) knock a neighbouring piece.
 - How long a turn takes (the planned motion of one move is about 17 seconds, plus the `ok`).
 - The cost of a game.
 

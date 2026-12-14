@@ -80,7 +80,7 @@ def test_the_calibration_from_two_corners(main: ModuleType) -> None:
     axis = pan_axis_mm()
     cal = main.ArmCalibration.from_corners(axis, corners_at(axis, 0.0))
     assert cal.origin_mm == pytest.approx(axis, abs=0.01) and cal.turn_deg == pytest.approx(0.0, abs=1e-3)
-    moved = (axis[0] + 6.0, axis[1] - 4.0)
+    moved = (axis[0] + 4.0, axis[1] - 4.0)
     cal = main.ArmCalibration.from_corners(axis, corners_at(moved, 3.0))
     assert cal.origin_mm == pytest.approx(moved, abs=0.01) and cal.turn_deg == pytest.approx(3.0, abs=1e-3)
     for p in mat.all_points():

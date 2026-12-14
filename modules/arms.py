@@ -148,7 +148,9 @@ class PieceArm:
         return [self.seg(self.solve((x, y), CARRY_MM, "hover"), grip, self.near, "rising")]
 
     def plan_park(self, start: Sequence[float], grip: float = GRIP_POINT) -> list[Any]:
-        """From anywhere: straight up first if the tip is low, then park."""
+        """From anywhere: straight up first if the tip is low, then park. ``grip`` is held while rising (pass the
+        current opening, so jaws open around a piece don't close on it on the way up); it closes to
+        ``GRIP_POINT`` only on the way to the park."""
         return self._done(start, [*self._rise(start, grip), self._park()], "park")
 
     def _down(self, xy: Sequence[float], bottom_mm: float, bottom_kind: str, grip: float, label: str) -> list[Any]:

@@ -134,6 +134,14 @@ def test_from_a_low_pose_the_way_back_rises_first(arm: arms.PieceArm) -> None:
     assert [s.label for s in arm.plan_park(arms.PARK_DEG)] == ["to park"]
 
 
+def test_rising_from_around_a_piece_keeps_the_jaws_open(arm: arms.PieceArm) -> None:
+    """After a stop low over a slot (jaws open around a piece), the jaws stay open on the way up and close only
+    on the way to the park, high above the pieces."""
+    low = arm.solve(table(mat.RACK[0]), 26.0, "descent")
+    plan = arm.plan_park(low, arms.GRIP_OPEN)
+    assert [(s.label, s.gripper) for s in plan] == [("rising", arms.GRIP_OPEN), ("to park", arms.GRIP_POINT)]
+
+
 def test_a_point_out_of_reach_is_refused_and_nothing_is_planned(arm: arms.PieceArm) -> None:
     with pytest.raises(arms.Refused):
         arm.plan_lower(table((330.0, 0.0)), arms.PARK_DEG)

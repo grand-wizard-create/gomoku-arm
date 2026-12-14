@@ -240,6 +240,27 @@ def test_the_run_budget_stops_tiebreaks(main: ModuleType, data_dir: Path, standi
     assert "this run has spent its $0.05 for tiebreaks" in caplog.text
 
 
+def test_a_game_never_takes_the_run_past_its_budget(main: ModuleType, data_dir: Path, standin: StandIn,
+                                                    table: Table, caplog: pytest.LogCaptureFixture) -> None:
+    """$0.0499 a call, $0.05 a run, $0.50 a game: after one call the run has $0.0001 left, so the next call's
+    reservation would pass the run's budget and it is not sent (before, only "spent < run budget" was checked, and
+    it was sent), even though the game's own budget is much bigger."""
+    write_settings(data_dir, game_budget_usd=0.5, run_budget_usd=0.05)
+    standin.policy = tiebreak_policy(table, cost=0.0499)
+    r = make_rig(main, data_dir, standin, table)
+    try:
+        r.ask("new game")
+        table.board[p("c4")] = "pale"
+        assert r.play("your turn") == "played"
+        table.board[p("e5")] = "pale"
+        assert r.play("your turn") == "asked you"
+    finally:
+        r.close()
+    assert len(standin.calls_to(CHAT)) == 1
+    assert r.app.models.spent_usd <= 0.05
+    assert "so it was not sent" in caplog.text
+
+
 def _until_thinking(r: Rig, standin: StandIn, table: Table) -> None:
     """Set up, start a game, and a turn whose tiebreak answers only after 30 s."""
     r.ask("new game")

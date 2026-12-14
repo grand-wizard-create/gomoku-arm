@@ -15,11 +15,14 @@ You and the arm take turns putting pieces on the points of a printed mat. Each t
    lets go, rises and parks.
 
 Every motion is planned from this app's constants and a mat point, and checked by the SDK's SO-101 planner
-before anything moves (``modules/arms.py``); at the start, every motion the game can ask for on the mat is
-checked. A model never chooses a point, a position or a move: it only answers yes or no about one point.
+before anything moves (``modules/arms.py``); at the start, the pick from every slot and one carry, lowering,
+release and put-back at every point are checked too, and a new calibration is saved only once every motion on
+the mat (all 735 carries) passes. A model never chooses a point, a position or a move: it only answers yes or
+no about one point.
 
 The arm calibration: the arm points at two corners of the board (A1 and G7) and you nudge it by typing
-(``left 2``, ``closer 1``, ``ok``); the two corners place the mat. Saved in the app's data folder.
+(``left 2``, ``closer 1``, ``ok``); the two corners place the mat. Saved in the app's data folder. It runs only
+when you type ``calibrate``, and with pieces on the board it asks you to clear it first.
 
 On the simulated SO-101 follower (no camera) the app rehearses: you type your moves as points (``d4``) and
 the arm plays its moves with the same motion, with no picture and no model call. The ``rehearse`` setting does
@@ -60,14 +63,21 @@ SETTLE_S = 0.5                      # a picture counts once the arm has been sti
 PICTURE_WAIT_S = 2.0                # then wait at most this long for one
 HANDS_OFF_S = 1.0                   # a read uses a picture first seen at least this long after you typed
 READS = 2                           # a read that doesn't add up is tried once more, then you are asked
-CONFIRM_TIMEOUT_S = 300.0           # holding a piece over its point this long with no answer puts it back
+CONFIRM_TIMEOUT_S = 60.0            # holding a piece over its point this long with no answer puts it back
+                                    # (the gripper servo pushes on the piece all that time)
 CAL_FILE = "arm-calibration.json"
+CHECKS_PER_TICK = 8                 # motions checked per tick while a new calibration is checked
 
 # ---- the arm calibration (two corners, typed nudges)
 
 NUDGE_MAX_MM = 10.0                 # one nudge moves at most this far
-CORNER_MAX_MM = 15.0                # a corner found further than this from where the mat should be: move the mat
-MAX_TURN_DEG = 8.0                  # the mat turned more than this: straighten it
+CORNER_MAX_MM = 15.0                # a corner nudged further than this from where the outline puts it: move the mat
+# Where the planner passes every motion on the mat (measured with modules/mat.py's check): the mat's origin
+# about 5 mm toward or away from the arm, 15 mm sideways, turned 4 degrees. Some mixes inside these still fail,
+# so a calibration is saved only once every motion on the mat (all 735 carries) passes the planner.
+ALONG_MAX_MM = 5.0                  # the mat further toward or away from the arm than this: move it
+ACROSS_MAX_MM = 15.0                # the mat further to one side than this: move it
+MAX_TURN_DEG = 4.0                  # the mat turned more than this: straighten it
 MAX_SCALE_ERROR = 0.04              # the corners' distance off by more than 4%: the print is not at 100%
 
 # ---- the tiebreak
@@ -274,7 +284,8 @@ class ArmCalibration:
     def from_corners(cls, pan_axis_mm: Sequence[float], found: Sequence[Sequence[float]]) -> ArmCalibration:
         """From the table points the pointer was nudged to over A1 and G7. Refuses (``ValueError``) corners too
         far apart or too close for a mat printed at 100%, a mat turned more than ``MAX_TURN_DEG``, or one more
-        than ``CORNER_MAX_MM`` from where its outline puts it."""
+        than ``ALONG_MAX_MM`` toward or away from the arm or ``ACROSS_MAX_MM`` sideways from where its outline
+        puts it."""
         m1, m2 = (mat.point_mm(*p) for p in mat.CORNERS)
         q1, q2 = (np.asarray(p, dtype=float) for p in found)
         dm, dq = np.subtract(m2, m1), q2 - q1
@@ -289,10 +300,14 @@ class ArmCalibration:
         a = math.radians(turn)
         rot = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
         origin = (q1 + q2) / 2.0 - rot @ ((np.asarray(m1) + np.asarray(m2)) / 2.0)
-        off = float(np.linalg.norm(origin - np.asarray(pan_axis_mm, dtype=float)))
-        if off > CORNER_MAX_MM:
-            raise ValueError(f"the mat sits {off:.0f} mm from where its outline puts it; stand the arm's base on "
+        along, across = (float(v) for v in origin - np.asarray(pan_axis_mm, dtype=float))
+        if abs(along) > ALONG_MAX_MM:
+            raise ValueError(f"the mat sits {abs(along):.0f} mm {'away from' if along > 0 else 'toward'} the arm "
+                             f"from where its outline puts it (at most {ALONG_MAX_MM:g}); stand the arm's base on "
                              "its outline")
+        if abs(across) > ACROSS_MAX_MM:
+            raise ValueError(f"the mat sits {abs(across):.0f} mm to one side of where its outline puts it (at most "
+                             f"{ACROSS_MAX_MM:g}); stand the arm's base on its outline")
         return cls((round(float(origin[0]), 2), round(float(origin[1]), 2)), round(turn, 3))
 
     def to_json(self) -> dict[str, Any]:
@@ -368,7 +383,7 @@ class GomokuPlayer(App):
 
         try:
             client = ModelClient(slot="model", app=APP_NAME, base_url=self.models_url,
-                                 budget=Budget(self.settings.game_budget_usd))
+                                 budget=Budget(min(self.settings.game_budget_usd, self.settings.run_budget_usd)))
         except MissingApiKey:
             log.info("No OpenRouter key: a point the colours can't decide is asked of you, not of a model.")
             return None
@@ -407,6 +422,7 @@ class GomokuPlayer(App):
         self.outcomes: list[str] = []
         self.games: list[Game] = []
         self.game: Game | None = None
+        self._cal_board_cleared = False     # told to clear the board for a calibration; the next one goes ahead
         self.next_slot = 0
         self.holding = False
         self._label = ""
@@ -419,14 +435,15 @@ class GomokuPlayer(App):
         self._at = [math.degrees(float(v)) for v in self.robot.get_joint_positions()][:len(arms.PARK_DEG)]
         self._grip = min(1.0, max(0.0, float(self.robot.gripper_get_width())))
         try:
-            first = self.arm.plan_park(self._at)
+            first = self.arm.plan_park(self._at, self._grip)
         except arms.Refused as exc:
             raise RuntimeError(f"Gomoku Player won't move from where the arm is ({exc}). Fold the arm to its rest "
                                "pose and start again.") from None
 
         self.cal_path = self.data_dir / CAL_FILE
         self.cal = ArmCalibration.load(self.cal_path)
-        log.info("Checking every motion the game can ask for on the mat with the SDK's planner...")
+        log.info("Checking the mat's motions with the SDK's planner: the pick from every slot, a carry, lowering, "
+                 "release and put-back at every point, and the calibration corners...")
         refused = mat.check_every_point(self.arm, self.to_table)
         if refused and self.cal is not None:
             log.warning("With the saved arm calibration, the planner refuses %d motions (%s). Using the mat's "
@@ -435,8 +452,8 @@ class GomokuPlayer(App):
             refused = mat.check_every_point(self.arm, self.to_table)
         if refused:
             raise RuntimeError(f"The planner refuses a motion on the mat ({refused[0]}).")
-        log.info("Every motion on the mat passes the planner (%d points, %d rack slots).", len(mat.all_points()),
-                 len(mat.RACK))
+        log.info("They pass the planner (%d points, %d rack slots); every other motion is checked by the planner "
+                 "just before it runs.", len(mat.all_points()), len(mat.RACK))
         self._write_mat()
 
         if self.rehearsal:
@@ -458,12 +475,14 @@ class GomokuPlayer(App):
             self.frames = FrameKeeper(camera, self.now)
             self.models = self.make_models()
             if self.cal is None:
-                log.info("No arm calibration yet: the arm will point at two corners of the board and you nudge it. "
-                         "It starts now.")
-                self.queue.append(("calibrate", ""))
+                log.info('No arm calibration yet. Once the mat is printed, taped flat with the arm\'s base on its '
+                         'outline, and A1 and G7 are clear, type "calibrate": the arm points down at those two '
+                         'corners and you nudge it. A game can start only after that.')
         self.messages = self.make_inbox()
         self._start_motion(first)
-        log.info('Ready. Type "new game" to play; "stop" stops. You sit across the board from the arm.')
+        first_words = "calibrate" if self.cal is None and not self.rehearsal else "new game"
+        log.info('Ready. Type "%s" to %s; "stop" stops. You sit across the board from the arm.', first_words,
+                 "begin" if first_words == "calibrate" else "play")
 
     def to_table(self, p: Sequence[float]) -> tuple[float, float]:
         """A mat point (mm) as a table point for the planner: by the calibration, else by the mat's outline."""
@@ -663,7 +682,7 @@ class GomokuPlayer(App):
 
     def _back_to_park(self) -> Generator[Any, Any, None]:
         if any(abs(a - b) > 0.5 for a, b in zip(self._at, self.arm.park_deg, strict=True)):
-            yield Move(self.arm.plan_park(self._at), "to park")
+            yield Move(self.arm.plan_park(self._at, self._grip), "to park")
 
     # ---- pictures and model calls, inside a job
 
@@ -772,13 +791,18 @@ class GomokuPlayer(App):
         return folder
 
     def _new_game(self) -> Generator[Any, Any, str]:
+        if self.cal is None and not self.rehearsal:
+            log.warning('The arm isn\'t calibrated yet. With the mat in place and A1 and G7 clear, type "calibrate" '
+                        'first, then "new game".')
+            return "not calibrated"
         yield from self._back_to_park()
         empty, frame = None, None
         if not self.rehearsal:
             from monorobot.sdk.models import Budget
 
-            if self.models is not None:
-                self.models.budget = Budget(self.settings.game_budget_usd)
+            if self.models is not None:             # a game's tiebreaks never take the run past its budget
+                left = max(0.0, self.settings.run_budget_usd - float(self.models.spent_usd))
+                self.models.budget = Budget(min(self.settings.game_budget_usd, left))
             try:
                 frame = yield from self._picture(after_s=HANDS_OFF_S)
                 reading = reader.read_colours(frame)
@@ -877,7 +901,7 @@ class GomokuPlayer(App):
             answer = yield TypedWait("confirm", self.now() + CONFIRM_TIMEOUT_S)
             if answer != "ok":
                 if answer == "timeout":
-                    log.info("No answer for %d minutes: I'm putting the piece back.", CONFIRM_TIMEOUT_S // 60)
+                    log.info("No answer for %d seconds: I'm putting the piece back.", CONFIRM_TIMEOUT_S)
                 yield Move(self.arm.plan_put_back(target, self.to_table(mat.RACK[slot]), self._at), "put back")
                 self.next_slot = slot
                 self._slot_in_hand = None
@@ -914,10 +938,29 @@ class GomokuPlayer(App):
 
     # ---- the arm calibration
 
+    def _pieces_on_board(self) -> list[str]:
+        """The points where the game in memory has a piece (they may still stand on the mat)."""
+        if self.game is None:
+            return []
+        return sorted(mat.point_name(*p) for p, who in self.game.board.items() if who)
+
     def _calibrate(self) -> Generator[Any, Any, str]:
+        pieces = self._pieces_on_board()
+        if pieces and not self._cal_board_cleared:
+            self._cal_board_cleared = True
+            log.warning('The board has pieces (%s), and the calibration pointer goes down to %g mm over A1 and G7, '
+                        'lower than a piece is tall. Take every piece off the board, then type "calibrate" again '
+                        '(that ends this game).', ", ".join(pieces), arms.POINTER_MM)
+            return "refused: pieces on the board"
+        self._cal_board_cleared = False
+        if pieces:
+            log.info("Game %d ends here for the calibration.", len(self.games))
+            self._save_game()
+            self.game = None
         yield from self._back_to_park()
-        log.info("Arm calibration: the arm points at two corners of the board, A1 then G7. Keep hands clear while "
-                 "it moves.")
+        log.info("Arm calibration: the arm points at two corners of the board, A1 then G7, with the gripper's tip "
+                 "%g mm above the mat, so A1 and G7 must be clear. Keep hands clear while it moves.",
+                 arms.POINTER_MM)
         found = []
         for r, c in mat.CORNERS:
             name = mat.point_name(r, c)
@@ -960,11 +1003,18 @@ class GomokuPlayer(App):
         except ValueError as exc:
             log.warning("The calibration is refused: %s. Nothing saved.", exc)
             return "calibration refused"
-        refused = mat.check_every_point(self.arm, cal.to_table)
-        if refused:
-            log.warning("With this calibration the planner refuses %d motions (%s). Nothing saved; move the mat "
-                        "closer to its outline and calibrate again.", len(refused), refused[0])
-            return "calibration refused"
+        log.info("Checking every motion on the mat with this calibration (all %d carries); a few seconds...",
+                 len(mat.all_points()) * len(mat.RACK))
+        plans = mat.plans_for_every_point(self.arm, cal.to_table, every_carry=True)
+        for n, (what, plan) in enumerate(plans):
+            try:
+                plan()
+            except ValueError as exc:                       # the arm's Refused
+                log.warning("With this calibration the planner refuses a motion (%s: %s). Nothing saved; move the "
+                            "mat closer to its outline and calibrate again.", what, exc)
+                return "calibration refused"
+            if n % CHECKS_PER_TICK == CHECKS_PER_TICK - 1:
+                yield None                                  # the loop keeps ticking: Stop stays instant
         try:
             self.cal_path.write_text(json.dumps(cal.to_json(), indent=2) + "\n", encoding="utf-8")
         except OSError as exc:
@@ -1015,7 +1065,7 @@ class GomokuPlayer(App):
         holding = self.holding
         self.holding, self._label = False, ""
         try:
-            plan = self.arm.plan_let_go(self._at) if holding else self.arm.plan_park(self._at)
+            plan = self.arm.plan_let_go(self._at) if holding else self.arm.plan_park(self._at, self._grip)
         except arms.Refused as exc:
             log.warning("Stopped where it is: the way back is refused (%s).", exc)
             return
